@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>TheTechTiger — Circuit to Code (motion source)</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #07111f; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<script>
+/*
+  "Circuit to Code" — a deterministic, code-drawn motion graphic.
+  Built from the charlie947/motion-graphics-skills workflow:
+  brand.md -> MOTION.md -> motion-brief.md -> this file.
+  Every frame is a pure function of time: window.seek(seconds).
+*/
+(() => {
+  const canvas = document.getElementById('stage');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  const BRAND = {
+    bg: '#07111f',
+    bgDeep: '#040a14',
+    grid: 'rgba(74, 144, 190, 0.10)',
+    line: '#1d4a63',
+    lineBright: '#22d3ee',
+    green: '#34d399',
+    amber: '#fbbf24',
+    text: '#e8f1ff',
+    muted: '#8aa0b8'
+  };
+
+  const DURATION = 8;
+  const TITLE = 'AKHILESH WAGH';
+  const SUBTITLE = 'IoT  //  AI  //  AUTOMATION';
+
+  // Seeded PRNG — no Math.random at render time.
+  function hash(n) {
+    const x = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
+    return x - Math.floor(x);
+  }
+
+  function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+  function easeOutCubic(t) { return 1 - Math.pow(1 - clamp01(t), 3); }
+  function easeOutBack(t) {
+    const c = 1.70158;
+    const p = clamp01(t) - 1;
+    return 1 + (c + 1) * p * p * p + c * p * p;
+  }
+  function smoothstep(a, b, x) {
+    const t = clamp01((x - a) / (b - a));
+    return t * t * (3 - 2 * t);
+  }
+
+  function resize() {
+    const dpr = 1; // screenshots are taken at CSS pixel scale
+    canvas.width = Math.round(window.innerWidth * dpr);
+    canvas.height = Math.round(window.innerHeight * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', () => { resize(); seek(window.__t || 0); });
+
+  // Build a set of right-angled circuit traces converging on the title block.
+  function buildTraces(W, H) {
+    const traces = [];
+    const count = 8;
+    for (let i = 0; i < count; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      const row = Math.floor(i / 2);
+      const y0 = H * (0.14 + row * 0.24) + (hash(i * 3.1) - 0.5) * H * 0.05;
+      const bendX = W * (0.13 + 0.035 * row + hash(i * 7.7) * 0.025);
+      const endX = side === -1 ? W * (0.27 + hash(i * 5.5) * 0.025) : W * (0.73 - hash(i * 9.2) * 0.025);
+      const endY = H * (0.20 + row * 0.20) + (hash(i * 4.9) - 0.5) * H * 0.05;
+      const x0 = side === -1 ? -4 : W + 4;
+      const points = [
+        { x: x0, y: y0 },
+        { x: side === -1 ? bendX : W - bendX, y: y0 },
+        { x: side === -1 ? bendX : W - bendX, y: endY },
+        { x: endX, y: endY }
+      ];
+      traces.push({ points, side, i });
+    }
+    return traces;
+  }
+
+  function traceLength(points) {
+    let len = 0;
+    for (let i = 1; i < points.length; i++) {
+      len += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+    }
+    return len;
+  }
+
+  function pointAt(points, distance) {
+    let remaining = distance;
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1], b = points[i];
+      const seg = Math.hypot(b.x - a.x, b.y - a.y);
+      if (remaining <= seg) {
+        const k = seg === 0 ? 0 : remaining / seg;
+        return { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k };
+      }
+      remaining -= seg;
+    }
+    return points[points.length - 1];
+  }
+
+  function polyline(points, upto) {
+    let remaining = upto;
+    ctx.beginPath();
+    ctx.moveTo(points[0].x, points[0].y);
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1], b = points[i];
+      const seg = Math.hypot(b.x - a.x, b.y - a.y);
+      if (remaining >= seg) {
+        ctx.lineTo(b.x, b.y);
+        remaining -= seg;
+      } else {
+        const k = seg === 0 ? 0 : remaining / seg;
+        ctx.lineTo(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k);
+        break;
+      }
+    }
+    ctx.stroke();
+  }
+
+  function drawGrid(W, H, t) {
+    ctx.save();
+    ctx.strokeStyle = BRAND.grid;
+    ctx.lineWidth = 1;
+    const step = Math.max(28, Math.round(Math.min(W, H) / 9));
+    for (let x = step / 2; x < W; x += step) {
+      ctx.beginPath(); ctx.moveTo(x + 0.5, 0); ctx.lineTo(x + 0.5, H); ctx.stroke();
+    }
+    for (let y = step / 2; y < H; y += step) {
+      ctx.beginPath(); ctx.moveTo(0, y + 0.5); ctx.lineTo(W, y + 0.5); ctx.stroke();
+    }
+    // breathing horizon glow
+    const glow = 0.55 + 0.45 * Math.sin(t * 1.3);
+    const g = ctx.createRadialGradient(W / 2, H * 0.52, 0, W / 2, H * 0.52, W * 0.55);
+    g.addColorStop(0, `rgba(34, 211, 238, ${0.07 * glow})`);
+    g.addColorStop(1, 'rgba(34, 211, 238, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+  }
+
+  function drawBackground(W, H, t) {
+    const g = ctx.createLinearGradient(0, 0, W, H);
+    g.addColorStop(0, BRAND.bg);
+    g.addColorStop(0.5, '#0a1929');
+    g.addColorStop(1, BRAND.bgDeep);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    drawGrid(W, H, t);
+  }
+
+  function drawTraces(W, H, t, progress) {
+    const traces = buildTraces(W, H);
+    const total = traceLength(traces[0].points);
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const tr of traces) {
+      const len = traceLength(tr.points);
+      const local = clamp01((progress - tr.i * 0.035) / (1 - tr.i * 0.035));
+      const p = easeOutCubic(local);
+      ctx.lineWidth = Math.max(1.2, H * 0.006);
+      ctx.strokeStyle = BRAND.line;
+      ctx.shadowColor = 'rgba(34, 211, 238, 0.25)';
+      ctx.shadowBlur = H * 0.02;
+      polyline(tr.points, len * p);
+
+      // bright leading edge
+      if (p > 0.02 && p < 0.995) {
+        const head = pointAt(tr.points, len * p);
+        ctx.fillStyle = BRAND.lineBright;
+        ctx.beginPath(); ctx.arc(head.x, head.y, Math.max(1.6, H * 0.008), 0, Math.PI * 2); ctx.fill();
+      }
+
+      // terminal node
+      const end = tr.points[tr.points.length - 1];
+      if (p > 0.9) {
+        const pulse = 0.5 + 0.5 * Math.sin(t * 2.2 + tr.i);
+        ctx.fillStyle = tr.i % 3 === 0 ? BRAND.green : BRAND.lineBright;
+        ctx.globalAlpha = 0.5 + 0.5 * pulse;
+        ctx.beginPath(); ctx.arc(end.x, end.y, Math.max(2, H * 0.009), 0, Math.PI * 2); ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+
+      // travelling data packet (only during hold / assemble)
+      if (progress > 0.6) {
+        const speed = 0.22 + hash(tr.i * 11) * 0.16;
+        const phase = ((t * speed + hash(tr.i * 2.3)) % 1);
+        const pkt = pointAt(tr.points, len * phase);
+        ctx.fillStyle = tr.i % 3 === 0 ? BRAND.amber : BRAND.lineBright;
+        ctx.shadowColor = ctx.fillStyle;
+        ctx.shadowBlur = H * 0.03;
+        ctx.beginPath(); ctx.arc(pkt.x, pkt.y, Math.max(1.8, H * 0.007), 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    ctx.restore();
+    void total;
+  }
+
+  function drawLetterText(text, cx, cy, fontSize, tracking, alpha, glitch) {
+    ctx.save();
+    ctx.font = `700 ${fontSize}px "DejaVu Sans Mono", "Liberation Mono", monospace`;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    let widths = [];
+    for (const ch of text) widths.push(ctx.measureText(ch).width);
+    const totalW = widths.reduce((a, b) => a + b, 0) + tracking * (text.length - 1);
+    let x = cx - totalW / 2;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      const jitter = glitch > 0 ? (hash(i * 13.7 + Math.floor(glitch * 30)) - 0.5) * glitch * fontSize * 0.16 : 0;
+      const yy = cy + jitter * 0.5;
+      ctx.globalAlpha = alpha;
+      if (glitch > 0.35) {
+        ctx.fillStyle = BRAND.lineBright;
+        ctx.fillText(ch, x - glitch * fontSize * 0.04, yy);
+        ctx.fillStyle = BRAND.amber;
+        ctx.fillText(ch, x + glitch * fontSize * 0.04, yy);
+      }
+      ctx.fillStyle = BRAND.text;
+      ctx.fillText(ch, x, yy);
+      x += widths[i] + tracking;
+    }
+    ctx.restore();
+  }
+
+  function drawTitle(W, H, t, phase) {
+    const appear = smoothstep(1.05, 2.15, t);
+    const fade = 1 - smoothstep(6.0, 7.5, t);
+    const alpha = appear * fade;
+    if (alpha <= 0.001) return;
+
+    const titleSize = Math.min(H * 0.22, W * 0.09);
+    const subSize = Math.min(H * 0.072, W * 0.030);
+    const tracking = titleSize * 0.09;
+    const cy = H * 0.46;
+
+    // underline bar that grows with the type
+    ctx.save();
+    ctx.globalAlpha = alpha * 0.9;
+    const barW = Math.min(W * 0.30, titleSize * 5.4) * easeOutBack(smoothstep(1.5, 2.4, t));
+    const grad = ctx.createLinearGradient(W / 2 - barW / 2, 0, W / 2 + barW / 2, 0);
+    grad.addColorStop(0, 'rgba(34,211,238,0)');
+    grad.addColorStop(0.5, BRAND.lineBright);
+    grad.addColorStop(1, 'rgba(52,211,153,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(W / 2 - barW / 2, cy + titleSize * 0.72, barW, Math.max(1.5, H * 0.006));
+    ctx.restore();
+
+    // typewriter reveal
+    const n = Math.floor(smoothstep(1.2, 2.3, t) * TITLE.length + 0.0001);
+    const shown = TITLE.slice(0, n);
+    const lastCharGlitch = n > 0 && n < TITLE.length ? clamp01((t * 3) % 1) : 0;
+    drawLetterText(shown, W / 2, cy, titleSize, tracking, alpha, lastCharGlitch * 0.8);
+
+    const subAlpha = alpha * smoothstep(2.15, 2.9, t);
+    if (subAlpha > 0.001) {
+      ctx.save();
+      ctx.globalAlpha = subAlpha;
+      ctx.font = `500 ${subSize}px "DejaVu Sans Mono", "Liberation Mono", monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = BRAND.muted;
+      ctx.fillText(SUBTITLE, W / 2, cy + titleSize * 1.25);
+      ctx.fillStyle = BRAND.green;
+      const caretW = ctx.measureText('M').width;
+      const caretX = W / 2 + ctx.measureText(SUBTITLE).width / 2 + caretW * 0.6;
+      if ((t * 2) % 1 < 0.55) ctx.fillRect(caretX, cy + titleSize * 1.25 - subSize * 0.5, caretW * 0.55, subSize);
+      ctx.restore();
+    }
+    void phase;
+  }
+
+  function drawScanline(W, H, t) {
+    if (t < 1 || t > 7.4) return;
+    const y = ((t - 1) / 6.4) * H;
+    const band = H * 0.10;
+    const g = ctx.createLinearGradient(0, y - band, 0, y + band);
+    g.addColorStop(0, 'rgba(34,211,238,0)');
+    g.addColorStop(0.5, 'rgba(34,211,238,0.045)');
+    g.addColorStop(1, 'rgba(34,211,238,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, y - band, W, band * 2);
+  }
+
+  function drawVignette(W, H) {
+    const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.25, W / 2, H / 2, Math.max(W, H) * 0.72);
+    g.addColorStop(0, 'rgba(4,10,20,0)');
+    g.addColorStop(1, 'rgba(4,10,20,0.72)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  function seek(seconds) {
+    const t = ((seconds % DURATION) + DURATION) % DURATION;
+    window.__t = t;
+    const W = window.innerWidth, H = window.innerHeight;
+    if (canvas.width !== W || canvas.height !== H) resize();
+
+    const assemble = clamp01(t / 1.6);
+    const hold = smoothstep(0.9, 2.0, t);
+    const release = 1 - smoothstep(6.0, 7.6, t);
+    const progress = assemble * release;
+
+    drawBackground(W, H, t);
+    drawTraces(W, H, t, progress);
+    drawScanline(W, H, t);
+    drawTitle(W, H, t, hold);
+    drawVignette(W, H);
+  }
+
+  window.seek = seek;
+  window.duration = DURATION;
+  window.brand = BRAND;
+
+  const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const renderOnly = new URLSearchParams(location.search).has('render');
+  resize();
+  if (reduced || renderOnly) {
+    seek(reduced ? 4.0 : 0);
+  } else {
+    let start = performance.now();
+    function frame(now) {
+      seek((now - start) / 1000);
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  }
+})();
+</script>
+</body>
+</html>
